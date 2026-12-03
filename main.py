@@ -1,9 +1,11 @@
 
 import streamlit as st
 import yfinance as yf
-from datetime import datetime
+from datetime import datetime, timezone
+
 from news_engine import get_global_gold_news
 from macro_engine import get_macro_data, get_macro_summary
+from technical_engine import get_technical_analysis
 
 st.set_page_config(
     page_title="GLOBAL GOLD AI",
@@ -12,8 +14,8 @@ st.set_page_config(
 )
 
 st.title("🥇 GLOBAL GOLD AI")
-st.subheader("Global Gold Market Intelligence")
-st.caption("XAUUSD | News Intelligence | Macro Intelligence")
+st.subheader("Global Gold Market Intelligence System")
+st.caption("News • Macro • Technical Analysis • XAUUSD")
 
 st.divider()
 
@@ -37,12 +39,20 @@ def load_macro():
     return get_macro_data()
 
 
+@st.cache_data(ttl=300)
+def load_technical():
+    return get_technical_analysis()
+
+
 if st.button("🔄 Refresh All Data"):
     st.cache_data.clear()
     st.rerun()
 
+
 gold = load_gold()
 macro = load_macro()
+news = load_news()
+technical = load_technical()
 
 st.header("🥇 Gold Market")
 
@@ -51,11 +61,12 @@ if gold is not None:
     st.metric("Gold Futures Price", f"${price:,.2f}")
     st.line_chart(gold["Close"])
 else:
-    st.warning("Gold price data unavailable")
+    st.warning("Gold price unavailable")
+
 
 st.caption(
-    "Market data source: Yahoo Finance | "
-    + datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    "Dashboard time: "
+    + datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 )
 
 st.divider()
@@ -82,16 +93,45 @@ for col, name in zip(cols, [
             f"{change:+.2f}%" if change is not None else None
         )
 
-st.info(
-    "Macro Assessment: "
-    + get_macro_summary(macro)
-)
+st.info("Macro Assessment: " + get_macro_summary(macro))
+
+st.divider()
+
+st.header("📈 Technical Intelligence")
+
+if "error" in technical:
+    st.warning(technical["error"])
+else:
+    for timeframe in ["1H", "4H", "24H"]:
+        result = technical.get(timeframe, {})
+
+        with st.expander(
+            f"{timeframe} Technical Analysis",
+            expanded=True
+        ):
+            if result.get("status") != "AVAILABLE":
+                st.warning(result.get("status", "Data unavailable"))
+                continue
+
+            a, b, c = st.columns(3)
+
+            a.metric("Price", result["price"])
+            b.metric("RSI", result["rsi"])
+            c.metric("Technical Bias", result["technical_bias"])
+
+            d, e, f = st.columns(3)
+
+            d.metric("EMA 50", result["ema50"])
+            e.metric("EMA 200", result["ema200"])
+            f.metric("ATR", result["atr"])
+
+            st.write("MACD:", result["macd"])
+            st.write("Support:", result["support"])
+            st.write("Resistance:", result["resistance"])
 
 st.divider()
 
 st.header("📰 Global News Intelligence")
-
-news = load_news()
 
 if news:
     st.write(f"Articles collected: {len(news)}")
@@ -103,25 +143,22 @@ if news:
             st.write("Published:", article["published"])
 
             if article["link"]:
-                st.link_button(
-                    "Read Original News",
-                    article["link"]
-                )
+                st.link_button("Read Original News", article["link"])
 else:
     st.warning("News temporarily unavailable")
 
 st.divider()
 
-st.header("📊 Forecast Status")
+st.header("🤖 Final Forecast Status")
 
-c1, c2, c3 = st.columns(3)
-c1.metric("1 Hour", "WAIT")
-c2.metric("4 Hours", "WAIT")
-c3.metric("24 Hours", "WAIT")
+x, y, z = st.columns(3)
+x.metric("1 Hour", "WAIT")
+y.metric("4 Hours", "WAIT")
+z.metric("24 Hours", "WAIT")
 
 st.warning(
-    "Forecast engine is still under development. "
-    "No verified BUY or SELL signals are active."
+    "The final decision engine is not yet implemented. "
+    "Technical bias is not an approved trading signal."
 )
 
-st.caption("GLOBAL GOLD AI | Development Version 1.2")
+st.caption("GLOBAL GOLD AI | Development Version 1.3")
