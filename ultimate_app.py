@@ -1,4 +1,3 @@
-
 import streamlit as st
 
 st.set_page_config(
@@ -8,5 +7,6 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-from market_dashboard import *
+from market_dashboard import render_market_dashboard
 
+render_market_dashboard()
