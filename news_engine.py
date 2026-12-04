@@ -1,104 +1,183 @@
 
 import requests
-import feedparser
-from urllib.parse import quote
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 
-NEWS_TOPICS = [
-    "Gold XAUUSD market",
-    "Federal Reserve interest rates",
-    "US inflation CPI PCE",
-    "US dollar DXY Treasury yields",
-    "Central bank gold buying",
-    "Gold ETF flows"
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 GLOBAL-MARKET-AI/3.0"
+}
+
+NEWS_QUERIES = {
+    "gold": [
+        "Gold XAUUSD market price forecast",
+        "Federal Reserve interest rates gold price",
+        "US dollar treasury yields gold"
+    ],
+    "bitcoin": [
+        "Bitcoin BTC market news",
+        "Bitcoin ETF institutional investment",
+        "Bitcoin cryptocurrency market outlook"
+    ],
+    "macro": [
+        "US CPI inflation PCE NFP FOMC Federal Reserve",
+        "US economic data interest rates dollar"
+    ]
+}
+
+BULLISH_WORDS = [
+    "surge", "rally", "gain", "rise", "bullish",
+    "record high", "inflow", "strong demand",
+    "rate cut", "dovish", "recovery", "breakout"
 ]
 
-POSITIVE_WORDS = [
-    "gold rises", "gold gains", "gold rally",
-    "rate cut", "dollar falls", "weak dollar",
-    "lower yields", "central bank buying",
-    "safe haven demand", "geopolitical tensions"
-]
-
-NEGATIVE_WORDS = [
-    "gold falls", "gold drops", "gold declines",
-    "rate hike", "strong dollar", "higher yields",
-    "inflation rises", "hawkish fed",
-    "gold selloff"
+BEARISH_WORDS = [
+    "crash", "drop", "fall", "decline", "bearish",
+    "selloff", "outflow", "weak demand",
+    "rate hike", "hawkish", "recession", "liquidation"
 ]
 
 
-def classify_news(title):
-    text = title.lower()
+def fetch_news(query, limit=8):
+    url = (
+        "https://news.google.com/rss/search?q="
+        + quote(query)
+        + "&hl=en-US&gl=US&ceid=US:en"
+    )
 
-    positive = sum(word in text for word in POSITIVE_WORDS)
-    negative = sum(word in text for word in NEGATIVE_WORDS)
+    try:
+        response = requests.get(
+            url,
+            headers=HEADERS,
+            timeout=12
+        )
+        response.raise_for_status()
 
-    if positive > negative:
-        return "POTENTIALLY GOLD POSITIVE"
-    elif negative > positive:
-        return "POTENTIALLY GOLD NEGATIVE"
+        root = ET.fromstring(response.content)
+        articles = []
 
-    return "NEUTRAL / REVIEW"
+        for item in root.findall(".//item")[:limit]:
+            title = item.findtext("title", default="")
+            link = item.findtext("link", default="")
+            pub_date = item.findtext("pubDate", default="")
+            source = item.findtext("source", default="News")
+
+            published = None
+
+            try:
+                published = parsedate_to_datetime(pub_date)
+            except Exception:
+                pass
+
+            articles.append({
+                "title": title,
+                "link": link,
+                "source": source,
+                "published": published.isoformat()
+                if published else pub_date
+            })
+
+        return articles
+
+    except Exception:
+        return []
 
 
-def get_global_gold_news():
-    articles = []
-    seen = set()
+def analyze_sentiment(articles):
+    bullish = 0
+    bearish = 0
 
-    for topic in NEWS_TOPICS:
-        url = (
-            "https://news.google.com/rss/search?q="
-            + quote(topic)
-            + "&hl=en-US&gl=US&ceid=US:en"
+    for article in articles:
+        title = article.get("title", "").lower()
+
+        bullish += sum(
+            1 for word in BULLISH_WORDS if word in title
         )
 
-        try:
-            response = requests.get(
-                url,
-                timeout=15,
-                headers={"User-Agent": "GLOBAL-GOLD-AI/1.0"}
-            )
-            response.raise_for_status()
+        bearish += sum(
+            1 for word in BEARISH_WORDS if word in title
+        )
 
-            feed = feedparser.parse(response.content)
+    total = bullish + bearish
 
-            for item in feed.entries:
-                title = item.get("title", "").strip()
-                link = item.get("link", "")
+    if total == 0:
+        bias = "NEUTRAL"
+        strength = 0
+    elif bullish > bearish:
+        bias = "BULLISH"
+        strength = round(
+            (bullish - bearish) / total * 100
+        )
+    elif bearish > bullish:
+        bias = "BEARISH"
+        strength = round(
+            (bearish - bullish) / total * 100
+        )
+    else:
+        bias = "NEUTRAL"
+        strength = 0
 
-                if not title or title in seen:
-                    continue
-
-                seen.add(title)
-
-                articles.append({
-                    "title": title,
-                    "source": item.get("source", {}).get(
-                        "title", "Google News"
-                    ),
-                    "published": item.get("published", "Unknown"),
-                    "link": link,
-                    "classification": classify_news(title)
-                })
-
-        except requests.RequestException:
-            continue
-        except Exception:
-            continue
-
-    return articles
+    return {
+        "bias": bias,
+        "strength": strength,
+        "bullish_mentions": bullish,
+        "bearish_mentions": bearish,
+        "total_articles": len(articles)
+    }
 
 
-if __name__ == "__main__":
-    news = get_global_gold_news()
+def get_category_news(category):
+    queries = NEWS_QUERIES.get(category, [])
+    all_articles = []
+    seen_titles = set()
 
-    print("GLOBAL GOLD AI - NEWS INTELLIGENCE")
-    print("Updated:", datetime.now(timezone.utc).isoformat())
-    print("Articles:", len(news))
+    for query in queries:
+        articles = fetch_news(query)
 
-    for article in news:
-        print("\n", article["title"])
-        print("Classification:", article["classification"])
-        print("Source:", article["source"])
-        print("Link:", article["link"])
+        for article in articles:
+            title = article.get("title", "").strip()
+
+            if title and title not in seen_titles:
+                seen_titles.add(title)
+                all_articles.append(article)
+
+    sentiment = analyze_sentiment(all_articles)
+
+    return {
+        "category": category.upper(),
+        "bias": sentiment["bias"],
+        "strength": sentiment["strength"],
+        "bullish_mentions": sentiment["bullish_mentions"],
+        "bearish_mentions": sentiment["bearish_mentions"],
+        "total_articles": sentiment["total_articles"],
+        "articles": all_articles[:15],
+        "updated_at": datetime.now(
+            timezone.utc
+        ).isoformat()
+    }
+
+
+def get_news_analysis():
+    return {
+        "gold": get_category_news("gold"),
+        "bitcoin": get_category_news("bitcoin"),
+        "macro": get_category_news("macro"),
+        "updated_at": datetime.now(
+            timezone.utc
+        ).isoformat()
+    }
+
+
+def get_market_news_summary():
+    news = get_news_analysis()
+
+    return {
+        "gold_bias": news["gold"]["bias"],
+        "bitcoin_bias": news["bitcoin"]["bias"],
+        "macro_bias": news["macro"]["bias"],
+        "gold_articles": news["gold"]["articles"],
+        "bitcoin_articles": news["bitcoin"]["articles"],
+        "macro_articles": news["macro"]["articles"]
+    }
