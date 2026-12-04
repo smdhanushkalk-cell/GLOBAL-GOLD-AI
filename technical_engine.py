@@ -1,14 +1,13 @@
 
-import yfinance as yf
 import pandas as pd
+import numpy as np
 
 
-TICKER = "GC=F"
+TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"]
 
 
 def calculate_rsi(series, period=14):
     delta = series.diff()
-
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
 
@@ -24,159 +23,244 @@ def calculate_rsi(series, period=14):
         adjust=False
     ).mean()
 
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
-    rsi = 100 - (100 / (1 + rs))
+    rs = avg_gain / avg_loss.replace(0, np.nan)
 
-    return rsi
+    return (100 - 100 / (1 + rs)).fillna(50)
 
 
 def calculate_indicators(data):
-    df = data.copy()
+    df = pd.DataFrame(data).copy()
 
-    df["EMA50"] = df["Close"].ewm(
-        span=50, adjust=False
-    ).mean()
+    required = ["open", "high", "low", "close", "volume"]
 
-    df["EMA200"] = df["Close"].ewm(
-        span=200, adjust=False
-    ).mean()
+    for col in required:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df["RSI"] = calculate_rsi(df["Close"])
+    df = df.dropna(subset=required).copy()
 
-    ema12 = df["Close"].ewm(
-        span=12, adjust=False
-    ).mean()
+    close = df["close"]
+    high = df["high"]
+    low = df["low"]
 
-    ema26 = df["Close"].ewm(
-        span=26, adjust=False
-    ).mean()
+    df["ema9"] = close.ewm(span=9, adjust=False).mean()
+    df["ema21"] = close.ewm(span=21, adjust=False).mean()
+    df["ema50"] = close.ewm(span=50, adjust=False).mean()
+    df["ema200"] = close.ewm(span=200, adjust=False).mean()
 
-    df["MACD"] = ema12 - ema26
+    df["rsi"] = calculate_rsi(close)
 
-    df["MACD_Signal"] = df["MACD"].ewm(
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+
+    df["macd"] = ema12 - ema26
+    df["macd_signal"] = df["macd"].ewm(
         span=9, adjust=False
     ).mean()
 
-    previous_close = df["Close"].shift(1)
+    previous_close = close.shift(1)
 
     true_range = pd.concat(
         [
-            df["High"] - df["Low"],
-            (df["High"] - previous_close).abs(),
-            (df["Low"] - previous_close).abs()
+            high - low,
+            (high - previous_close).abs(),
+            (low - previous_close).abs()
         ],
         axis=1
     ).max(axis=1)
 
-    df["ATR"] = true_range.ewm(
+    df["atr"] = true_range.ewm(
         alpha=1 / 14,
         min_periods=14,
         adjust=False
     ).mean()
 
-    df["Support"] = df["Low"].rolling(20).min()
-    df["Resistance"] = df["High"].rolling(20).max()
+    df["support"] = low.rolling(20).min().shift(1)
+    df["resistance"] = high.rolling(20).max().shift(1)
+
+    df["volume_avg"] = df["volume"].rolling(20).mean()
 
     return df
 
 
-def analyze_timeframe(data):
-    if data is None or len(data) < 200:
-        return {"status": "INSUFFICIENT DATA"}
-
-    df = calculate_indicators(data)
-    last = df.iloc[-1]
-
-    required = [
-        "EMA50", "EMA200", "RSI",
-        "MACD", "MACD_Signal",
-        "ATR", "Support", "Resistance"
-    ]
-
-    if any(pd.isna(last[key]) for key in required):
-        return {"status": "INDICATORS NOT READY"}
-
-    bullish = (
-        last["Close"] > last["EMA50"]
-        and last["EMA50"] > last["EMA200"]
-        and last["RSI"] > 50
-        and last["MACD"] > last["MACD_Signal"]
-    )
-
-    bearish = (
-        last["Close"] < last["EMA50"]
-        and last["EMA50"] < last["EMA200"]
-        and last["RSI"] < 50
-        and last["MACD"] < last["MACD_Signal"]
-    )
-
-    if bullish:
-        signal = "BUY BIAS"
-    elif bearish:
-        signal = "SELL BIAS"
-    else:
-        signal = "WAIT / MIXED"
-
-    return {
-        "status": "AVAILABLE",
-        "price": round(float(last["Close"]), 2),
-        "ema50": round(float(last["EMA50"]), 2),
-        "ema200": round(float(last["EMA200"]), 2),
-        "rsi": round(float(last["RSI"]), 2),
-        "macd": round(float(last["MACD"]), 4),
-        "macd_signal": round(float(last["MACD_Signal"]), 4),
-        "atr": round(float(last["ATR"]), 2),
-        "support": round(float(last["Support"]), 2),
-        "resistance": round(float(last["Resistance"]), 2),
-        "technical_bias": signal
-    }
-
-
-def get_technical_analysis():
+def analyze_technical(candles):
     try:
-        data = yf.Ticker(TICKER).history(
-            period="60d",
-            interval="1h",
-            auto_adjust=False
-        )
+        if not candles or len(candles) < 200:
+            return {
+                "success": False,
+                "signal": "WAIT",
+                "reason": "At least 200 candles required."
+            }
 
-        if data.empty:
-            return {"error": "GOLD DATA UNAVAILABLE"}
+        df = calculate_indicators(candles)
 
-        data = data[["Open", "High", "Low", "Close", "Volume"]]
-        data = data.dropna()
+        if len(df) < 200:
+            return {
+                "success": False,
+                "signal": "WAIT",
+                "reason": "Insufficient valid candle data."
+            }
 
-        # Build 4-hour candles from hourly data
-        four_hour = data.resample("4h").agg({
-            "Open": "first",
-            "High": "max",
-            "Low": "min",
-            "Close": "last",
-            "Volume": "sum"
-        }).dropna()
+        last = df.iloc[-1]
 
-        # Build daily candles from hourly data
-        daily = data.resample("1D").agg({
-            "Open": "first",
-            "High": "max",
-            "Low": "min",
-            "Close": "last",
-            "Volume": "sum"
-        }).dropna()
+        fields = [
+            "ema9", "ema21", "ema50", "ema200",
+            "rsi", "macd", "macd_signal", "atr",
+            "support", "resistance", "volume_avg"
+        ]
+
+        if any(pd.isna(last[field]) for field in fields):
+            return {
+                "success": False,
+                "signal": "WAIT",
+                "reason": "Indicators are not ready."
+            }
+
+        score = 0
+        reasons = []
+
+        if last["ema9"] > last["ema21"]:
+            score += 1
+            reasons.append("Short-term bullish EMA")
+
+        else:
+            score -= 1
+            reasons.append("Short-term bearish EMA")
+
+        if last["ema50"] > last["ema200"]:
+            score += 2
+            reasons.append("Major bullish trend")
+
+        else:
+            score -= 2
+            reasons.append("Major bearish trend")
+
+        if last["close"] > last["ema50"]:
+            score += 1
+            reasons.append("Price above EMA50")
+
+        else:
+            score -= 1
+            reasons.append("Price below EMA50")
+
+        if last["macd"] > last["macd_signal"]:
+            score += 1
+            reasons.append("MACD bullish")
+
+        else:
+            score -= 1
+            reasons.append("MACD bearish")
+
+        if last["rsi"] > 50:
+            score += 1
+            reasons.append("RSI bullish")
+
+        else:
+            score -= 1
+            reasons.append("RSI bearish")
+
+        if last["rsi"] >= 75:
+            reasons.append("Overbought - caution")
+
+        if last["rsi"] <= 25:
+            reasons.append("Oversold - caution")
+
+        if score >= 4 and last["rsi"] < 75:
+            signal = "BUY BIAS"
+
+        elif score <= -4 and last["rsi"] > 25:
+            signal = "SELL BIAS"
+
+        else:
+            signal = "WAIT"
+
+        strength = min(100, round(abs(score) / 6 * 100))
 
         return {
-            "1H": analyze_timeframe(data),
-            "4H": analyze_timeframe(four_hour),
-            "24H": analyze_timeframe(daily)
+            "success": True,
+            "signal": signal,
+            "score": score,
+            "strength": strength,
+            "price": round(float(last["close"]), 5),
+            "ema9": round(float(last["ema9"]), 5),
+            "ema21": round(float(last["ema21"]), 5),
+            "ema50": round(float(last["ema50"]), 5),
+            "ema200": round(float(last["ema200"]), 5),
+            "rsi": round(float(last["rsi"]), 2),
+            "macd": round(float(last["macd"]), 5),
+            "macd_signal": round(float(last["macd_signal"]), 5),
+            "atr": round(float(last["atr"]), 5),
+            "support": round(float(last["support"]), 5),
+            "resistance": round(float(last["resistance"]), 5),
+            "volume": float(last["volume"]),
+            "volume_average": float(last["volume_avg"]),
+            "reasons": reasons,
+            "candles_analyzed": len(df),
+            "warning": "Technical bias only. Not a confirmed entry."
         }
 
     except Exception as error:
-        return {"error": str(error)}
+        return {
+            "success": False,
+            "signal": "WAIT",
+            "reason": str(error)
+        }
 
 
-if __name__ == "__main__":
-    results = get_technical_analysis()
+def analyze_multiple_timeframes(market_data):
+    results = {}
+
+    for timeframe in TIMEFRAMES:
+        candles = market_data.get(timeframe, [])
+        results[timeframe] = analyze_technical(candles)
+
+    return results
+
+
+def combine_timeframe_bias(results):
+    buy = 0
+    sell = 0
+    available = 0
 
     for timeframe, result in results.items():
-        print("\n", timeframe)
-        print(result)
+        if not result.get("success"):
+            continue
+
+        available += 1
+
+        weight = {
+            "1m": 1,
+            "5m": 1,
+            "15m": 2,
+            "1h": 3,
+            "4h": 4,
+            "1d": 5
+        }.get(timeframe, 1)
+
+        if result["signal"] == "BUY BIAS":
+            buy += weight
+
+        elif result["signal"] == "SELL BIAS":
+            sell += weight
+
+    if available == 0:
+        return {
+            "signal": "WAIT",
+            "reason": "No valid timeframe data."
+        }
+
+    if buy >= 8 and buy > sell * 1.5:
+        decision = "BUY BIAS"
+
+    elif sell >= 8 and sell > buy * 1.5:
+        decision = "SELL BIAS"
+
+    else:
+        decision = "WAIT"
+
+    return {
+        "signal": decision,
+        "buy_weight": buy,
+        "sell_weight": sell,
+        "available_timeframes": available,
+        "reason": "Multi-timeframe technical confirmation only."
+    }
